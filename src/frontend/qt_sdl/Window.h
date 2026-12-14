@@ -228,6 +228,9 @@ private slots:
     void onChangeShowOSD(bool checked);
     void onChangeLimitFramerate(bool checked);
     void onChangeAudioSync(bool checked);
+    void onChangeSpeed(QAction* act);
+    void onSpeedStep(int dir);
+    void onChangeMusicNormal(bool checked);
 
     void onTitleUpdate(QString title);
 
@@ -351,6 +354,11 @@ public:
     QAction* actShowOSD;
     QAction* actLimitFramerate;
     QAction* actAudioSync;
+    static constexpr int kSpeedMax = 5;  // x1..x5, then Unlimited
+    QAction* actSpeed[kSpeedMax + 1];
+    QAction* actMusicNormal;
+    void updateSpeedMenu();
+    void updateSpeedShortcuts();
 
     QAction* actAbout;
 };

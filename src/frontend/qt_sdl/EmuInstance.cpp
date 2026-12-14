@@ -118,6 +118,9 @@ EmuInstance::EmuInstance(int inst) : deleting(false),
     else slowmoFPS = val;
 
     doAudioSync = globalCfg.GetBool("AudioSync");
+    speedMultiplier = std::clamp(globalCfg.GetInt("SpeedMultiplier"), 0, 5);
+    if (!doLimitFPS) speedMultiplier = 0;
+    rtcSyncToHost = localCfg.GetBool("RTC.SyncToHost");
 
     mpAudioMode = globalCfg.GetInt("MP.AudioMode");
 
@@ -159,6 +162,7 @@ EmuInstance::~EmuInstance()
     emuThread->emuExit();
     emuThread->wait();
     delete emuThread;
+    emuThread = nullptr;
 
     net.UnregisterInstance(instanceID);
 
@@ -342,6 +346,8 @@ void EmuInstance::osdAddMessage(unsigned int color, const char* fmt, ...)
 
 bool EmuInstance::emuIsActive()
 {
+    if (emuThread == nullptr)
+        return false;
     return emuThread->emuIsActive();
 }
 
@@ -775,6 +781,8 @@ bool EmuInstance::loadState(const std::string& filename)
 
 bool EmuInstance::saveState(const std::string& filename)
 {
+    audioTimeScaleRestore();
+
     Platform::FileHandle* file = Platform::OpenFile(filename, Platform::FileMode::Write);
 
     if (file == nullptr)
@@ -1231,7 +1239,7 @@ void EmuInstance::saveRTCData()
 void EmuInstance::setDateTime()
 {
     QDateTime hosttime = QDateTime::currentDateTime();
-    QDateTime time = hosttime.addSecs(localCfg.GetInt64("RTC.Offset"));
+    QDateTime time = rtcSyncToHost ? hosttime : hosttime.addSecs(localCfg.GetInt64("RTC.Offset"));
 
     nds->RTC.SetDateTime(time.date().year(), time.date().month(), time.date().day(),
                          time.time().hour(), time.time().minute(), time.time().second());
@@ -1890,6 +1898,7 @@ bool EmuInstance::loadROM(QStringList filepath, bool reset, QString& errorstr)
     std::string origsav = savname;
     savname += instanceFileSuffix();
 
+    std::string opensav = savname;
     FileHandle* sav = Platform::OpenFile(savname, FileMode::Read);
     if (!sav)
     {
@@ -1900,6 +1909,7 @@ bool EmuInstance::loadROM(QStringList filepath, bool reset, QString& errorstr)
         }
 
         sav = Platform::OpenFile(origsav, FileMode::Read);
+        opensav = origsav;
     }
     else if (!Platform::CheckFileWritable(savname))
     {
@@ -1907,14 +1917,14 @@ bool EmuInstance::loadROM(QStringList filepath, bool reset, QString& errorstr)
         return false;
     }
 
-    if (sav)
-    {
-        savelen = (u32)Platform::FileLength(sav);
+    if (sav) CloseFile(sav);
 
-        FileRewind(sav);
-        savedata = std::make_unique<u8[]>(savelen);
-        FileRead(savedata.get(), savelen, 1, sav);
-        CloseFile(sav);
+    // read the save, or its .bak if the save is empty or blank
+    {
+        std::string usedpath;
+        if (SaveLoadWithFallback(opensav, savedata, savelen, usedpath) && usedpath != opensav)
+            osdAddMessage(0xFFA040, "Save file was empty: loaded the backup (.bak)");
+        if (savelen == 0) savedata = nullptr;
     }
 
     NDSCart::NDSCartArgs cartargs {

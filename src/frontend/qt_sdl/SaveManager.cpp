@@ -19,11 +19,142 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <QSaveFile>
+#include <QFile>
+#include <QFileInfo>
+#include <QDateTime>
+
 #include "SaveManager.h"
 #include "Platform.h"
 
 using namespace melonDS;
 using namespace melonDS::Platform;
+
+// Save protection
+//
+// Stock melonDS opens the save with "wb" (which empties the file right away)
+// and then writes it. If the process dies in between (crash on exit, power
+// loss...), the .sav is left at 0 bytes. On the next boot melonDS sees an
+// empty file, starts the game on a blank (all-0xFF) save, and the first
+// write the game does during the intro copies that blank save over the file.
+// Everything below makes sure a save file is never truncated in place and
+// that the previous good version is always kept next to it.
+
+static u32 SaveCountUsedBytes(const u8* data, u32 len)
+{
+    // bytes that are neither 0xFF (erased/blank flash) nor 0x00
+    u32 n = 0;
+    for (u32 i = 0; i < len; i++)
+        if (data[i] != 0xFF && data[i] != 0x00) n++;
+    return n;
+}
+
+static QByteArray ReadWholeFile(const QString& path)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) return QByteArray();
+    return f.readAll();
+}
+
+static bool WriteFileAtomic(const QString& path, const u8* data, u32 len)
+{
+    // QSaveFile writes to a temporary file and only replaces the target
+    // once everything has been written and flushed to disk.
+    QSaveFile f(path);
+    if (!f.open(QIODevice::WriteOnly)) return false;
+    if (f.write((const char*)data, len) != (qint64)len)
+    {
+        f.cancelWriting();
+        return false;
+    }
+    return f.commit();
+}
+
+static bool SaveWriteProtected(const std::string& spath, const u8* data, u32 len)
+{
+    QString path = QString::fromStdString(spath);
+
+    if (len == 0)
+    {
+        // never replace a save with an empty file
+        Log(LogLevel::Warn, "SaveManager: refusing to write an empty save to %s\n", spath.c_str());
+        return false;
+    }
+
+    QByteArray old = ReadWholeFile(path);
+    if (!old.isEmpty())
+    {
+        if (old.size() == (qsizetype)len && memcmp(old.constData(), data, len) == 0)
+            return true; // nothing changed
+
+        u32 oldused = SaveCountUsedBytes((const u8*)old.constData(), old.size());
+        u32 newused = SaveCountUsedBytes(data, len);
+
+        if (oldused > 4096 && newused < oldused / 4)
+        {
+            // The save is about to lose most of its content: either the game
+            // really erased it, or melonDS is running on a blank save. Keep a
+            // dated copy that nothing will ever overwrite, and leave .bak alone.
+            QString stamp = QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss");
+            QString keep = path + ".pre-erase-" + stamp + ".bak";
+            WriteFileAtomic(keep, (const u8*)old.constData(), old.size());
+            Log(LogLevel::Warn, "SaveManager: save %s is being mostly erased (%u -> %u used bytes), previous version kept in %s\n",
+                spath.c_str(), oldused, newused, keep.toStdString().c_str());
+        }
+        else
+        {
+            // regular case: the version we are replacing becomes the .bak,
+            // unless it is much poorer than the .bak already there (which
+            // would mean the save was erased earlier: keep the good .bak)
+            QByteArray bak = ReadWholeFile(path + ".bak");
+            u32 bakused = SaveCountUsedBytes((const u8*)bak.constData(), bak.size());
+            if (!(bakused > 4096 && oldused < bakused / 4))
+                WriteFileAtomic(path + ".bak", (const u8*)old.constData(), old.size());
+        }
+    }
+
+    if (!WriteFileAtomic(path, data, len))
+    {
+        Log(LogLevel::Error, "SaveManager: failed to write %s\n", spath.c_str());
+        return false;
+    }
+    return true;
+}
+
+bool SaveLoadWithFallback(const std::string& spath, std::unique_ptr<u8[]>& data, u32& len, std::string& usedpath)
+{
+    // Used when a ROM is loaded: if the save file is empty (0 bytes) or
+    // completely blank, but a .bak with real data exists, load the .bak
+    // instead of booting the game on a blank save.
+    QString path = QString::fromStdString(spath);
+    QByteArray main = ReadWholeFile(path);
+    usedpath = spath;
+
+    u32 mainused = SaveCountUsedBytes((const u8*)main.constData(), main.size());
+    if (QFileInfo::exists(path) && (main.isEmpty() || mainused == 0))
+    {
+        QByteArray bak = ReadWholeFile(path + ".bak");
+        if (SaveCountUsedBytes((const u8*)bak.constData(), bak.size()) > 0)
+        {
+            Log(LogLevel::Warn, "SaveManager: %s is empty or blank, loading %s.bak instead\n", spath.c_str(), spath.c_str());
+            main = bak;
+            usedpath = spath + ".bak";
+        }
+    }
+
+    if (main.isEmpty())
+    {
+        if (!QFileInfo::exists(path)) return false;
+        len = 0;
+        data = nullptr;
+        return true;
+    }
+
+    len = main.size();
+    data = std::make_unique<u8[]>(len);
+    memcpy(data.get(), main.constData(), len);
+    return true;
+}
 
 SaveManager::SaveManager(const std::string& path) : QThread()
 {
@@ -56,6 +187,9 @@ SaveManager::~SaveManager()
     {
         Running = false;
         wait();
+        // also write what the game saved in the last frames,
+        // which stock melonDS dropped when closed right after a save
+        CheckFlush();
         FlushSecondaryBuffer();
     }
 
@@ -90,8 +224,8 @@ void SaveManager::SetPath(const std::string& path, bool reload)
             CloseFile(f);
         }
     }
-    else
-        FlushRequested = true;
+    else if (Buffer && Length)
+        FlushRequested = true;  // with no data loaded yet, this used to write a 0-byte file
 }
 
 void SaveManager::RequestFlush(const u8* savedata, u32 savelen, u32 writeoffset, u32 writelen)
@@ -125,6 +259,7 @@ void SaveManager::RequestFlush(const u8* savedata, u32 savelen, u32 writeoffset,
 void SaveManager::CheckFlush()
 {
     if (!FlushRequested) return;
+    if (!Buffer || !Length) { FlushRequested = false; return; }
 
     SecondaryBufferLock->lock();
 
@@ -179,13 +314,8 @@ void SaveManager::FlushSecondaryBuffer(u8* dst, u32 dstLength)
     }
     else
     {
-        FileHandle* f = Platform::OpenFile(Path, FileMode::Write);
-        if (f)
-        {
-            FileWrite(SecondaryBuffer.get(), SecondaryBufferLength, 1, f);
+        if (SaveWriteProtected(Path, SecondaryBuffer.get(), SecondaryBufferLength))
             Log(LogLevel::Info, "SaveManager: Wrote %u bytes to %s\n", SecondaryBufferLength, Path.c_str());
-            CloseFile(f);
-        }
     }
     PreviousFlushVersion = FlushVersion;
     TimeAtLastFlushRequest = 0;

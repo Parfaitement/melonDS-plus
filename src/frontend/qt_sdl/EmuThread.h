@@ -153,6 +153,7 @@ signals:
     void windowEmuReset();
 
     void windowLimitFPSChange();
+    void windowSpeedStep(int dir);
 
     void autoScreenSizingChange(int sizing);
 

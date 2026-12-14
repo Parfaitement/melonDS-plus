@@ -30,6 +30,13 @@
 #include <QProcess>
 #include <QApplication>
 #include <QMessageBox>
+#include <QProxyStyle>
+#include <QWidgetAction>
+#include <QSlider>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QTimer>
+#include <QStyleFactory>
 #include <QMenuBar>
 #include <QMimeDatabase>
 #include <QFileDialog>
@@ -225,6 +232,24 @@ static void signalHandler(int)
 #endif
 
 
+#if QT_VERSION_MAJOR == 6 && WIN32
+// The "windows11" theme has pretty massive padding around menubar items, which makes
+// Config and Help not fit in a window at 1x screen sizing. Narrow the items in the
+// style itself: a stylesheet would desync the hover highlight from the item.
+class CompactMenuBarStyle : public QProxyStyle
+{
+public:
+    using QProxyStyle::QProxyStyle;
+    QSize sizeFromContents(ContentsType type, const QStyleOption* opt, const QSize& size, const QWidget* w) const override
+    {
+        QSize ret = QProxyStyle::sizeFromContents(type, opt, size, w);
+        if (type == CT_MenuBarItem)
+            ret.setWidth(std::min(ret.width(), size.width() + 26));
+        return ret;
+    }
+};
+#endif
+
 MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
     QMainWindow(parent),
     windowID(id),
@@ -259,17 +284,10 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
 
     showOSD = windowCfg.GetBool("ShowOSD");
 
-    setWindowTitle("melonDS " MELONDS_VERSION);
+    setWindowTitle("melonDS+ " MELONDS_VERSION);
     setAttribute(Qt::WA_DeleteOnClose);
     setAcceptDrops(true);
     setFocusPolicy(Qt::ClickFocus);
-
-#if QT_VERSION_MAJOR == 6 && WIN32
-    // The "windows11" theme has pretty massive padding around menubar items, this makes Config and Help not fit in a window at 1x screen sizing
-    // So let's reduce the padding a bit.
-    if (QApplication::style()->name() == "windows11")
-        setStyleSheet("QMenuBar::item { padding: 4px 8px; }");
-#endif
 
     //hasMenu = (!parent);
     hasMenu = true;
@@ -662,13 +680,85 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
 
             menu->addSeparator();
 
-            actLimitFramerate = menu->addAction("Limit framerate");
+            // not shown in the menu anymore (replaced by Add-ons > Speed),
+            // kept for the "Toggle FPS limit" hotkey
+            actLimitFramerate = new QAction("Limit framerate", this);
             actLimitFramerate->setCheckable(true);
             connect(actLimitFramerate, &QAction::triggered, this, &MainWindow::onChangeLimitFramerate);
 
             actAudioSync = menu->addAction("Audio sync");
             actAudioSync->setCheckable(true);
             connect(actAudioSync, &QAction::triggered, this, &MainWindow::onChangeAudioSync);
+        }
+        {
+            QMenu * menu = menubar->addMenu("Add-ons");
+            {
+                QMenu * submenu = menu->addMenu("Speed");
+                QActionGroup* grpSpeed = new QActionGroup(submenu);
+
+                for (int i = 1; i <= kSpeedMax + 1; i++)
+                {
+                    int mul = (i == kSpeedMax + 1) ? 0 : i;
+                    QString label = mul ? QString("×%1 (%2 fps)").arg(mul).arg(mul * 60) : QString("Unlimited");
+                    if (mul == 0) submenu->addSeparator();
+                    actSpeed[i-1] = submenu->addAction(label);
+                    actSpeed[i-1]->setActionGroup(grpSpeed);
+                    actSpeed[i-1]->setData(QVariant(mul));
+                    actSpeed[i-1]->setCheckable(true);
+                }
+                updateSpeedShortcuts();
+
+                connect(grpSpeed, &QActionGroup::triggered, this, &MainWindow::onChangeSpeed);
+            }
+
+            actMusicNormal = menu->addAction("Audio at ×1");
+            actMusicNormal->setCheckable(true);
+            connect(actMusicNormal, &QAction::triggered, this, &MainWindow::onChangeMusicNormal);
+
+            menu->addSeparator();
+            {
+                // config is saved once the slider stops moving
+                QTimer* saveTimer = new QTimer(this);
+                saveTimer->setSingleShot(true);
+                saveTimer->setInterval(500);
+                connect(saveTimer, &QTimer::timeout, this, [this]()
+                {
+                    globalCfg.SetInt("Audio.MusicVolume", emuInstance->musicVolume);
+                    globalCfg.SetInt("Audio.SFXVolume", emuInstance->sfxVolume);
+                    Config::Save();
+                });
+
+                auto addVolumeSlider = [&](const QString& name, int* target)
+                {
+                    QWidget* box = new QWidget(menu);
+                    QHBoxLayout* lay = new QHBoxLayout(box);
+                    lay->setContentsMargins(23, 4, 14, 4);
+                    QLabel* lbl = new QLabel(name, box);
+                    lbl->setMinimumWidth(130);
+                    QSlider* sl = new QSlider(Qt::Horizontal, box);
+                    sl->setRange(0, 100);
+                    sl->setPageStep(10);
+                    sl->setMinimumWidth(150);
+                    sl->setValue(*target);
+                    QLabel* val = new QLabel(QString("%1%").arg(*target), box);
+                    val->setMinimumWidth(40);
+                    val->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+                    lay->addWidget(lbl);
+                    lay->addWidget(sl, 1);
+                    lay->addWidget(val);
+                    connect(sl, &QSlider::valueChanged, this, [target, val, saveTimer](int v)
+                    {
+                        *target = v;
+                        val->setText(QString("%1%").arg(v));
+                        saveTimer->start();
+                    });
+                    QWidgetAction* wa = new QWidgetAction(menu);
+                    wa->setDefaultWidget(box);
+                    menu->addAction(wa);
+                };
+                addVolumeSlider("Music volume", &emuInstance->musicVolume);
+                addVolumeSlider("Sound effects volume", &emuInstance->sfxVolume);
+            }
         }
         {
             QMenu * menu = menubar->addMenu("Help");
@@ -680,6 +770,10 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
             });
         }
 
+#if QT_VERSION_MAJOR == 6 && WIN32
+        if (QApplication::style()->name() == "windows11")
+            menubar->setStyle(new CompactMenuBarStyle(QStyleFactory::create("windows11")));
+#endif
         setMenuBar(menubar);
 
         if (localCfg.GetString("Firmware.Username") == "Arisotura")
@@ -780,6 +874,8 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
 
         actLimitFramerate->setChecked(emuInstance->doLimitFPS);
         actAudioSync->setChecked(emuInstance->doAudioSync);
+        updateSpeedMenu();
+        actMusicNormal->setChecked(emuInstance->audioMusicNormal);
 
         if (emuInstance->instanceID > 0)
         {
@@ -1031,7 +1127,7 @@ void MainWindow::dropEvent(QDropEvent* event)
     {
         if (!emuThread->bootROM(file, errorstr))
         {
-            QMessageBox::critical(this, "melonDS", errorstr);
+            QMessageBox::critical(this, "melonDS+", errorstr);
             return;
         }
 
@@ -1046,7 +1142,7 @@ void MainWindow::dropEvent(QDropEvent* event)
     {
         if (!emuThread->insertCart(file, true, errorstr))
         {
-            QMessageBox::critical(this, "melonDS", errorstr);
+            QMessageBox::critical(this, "melonDS+", errorstr);
             return;
         }
 
@@ -1054,7 +1150,7 @@ void MainWindow::dropEvent(QDropEvent* event)
     }
     else
     {
-        QMessageBox::critical(this, "melonDS", "The file could not be recognized as a DS or GBA ROM.");
+        QMessageBox::critical(this, "melonDS+", "The file could not be recognized as a DS or GBA ROM.");
         return;
     }
 }
@@ -1105,7 +1201,7 @@ bool MainWindow::verifySetup()
     QString res = emuInstance->verifySetup();
     if (!res.isEmpty())
     {
-         QMessageBox::critical(this, "melonDS", res);
+         QMessageBox::critical(this, "melonDS+", res);
          return false;
     }
 
@@ -1129,7 +1225,7 @@ bool MainWindow::preloadROMs(QStringList file, QStringList gbafile, bool boot)
     {
         if (!emuThread->insertCart(gbafile, true, errorstr))
         {
-            QMessageBox::critical(this, "melonDS", errorstr);
+            QMessageBox::critical(this, "melonDS+", errorstr);
             return false;
         }
 
@@ -1143,7 +1239,7 @@ bool MainWindow::preloadROMs(QStringList file, QStringList gbafile, bool boot)
         {
             if (!emuThread->bootROM(file, errorstr))
             {
-                QMessageBox::critical(this, "melonDS", errorstr);
+                QMessageBox::critical(this, "melonDS+", errorstr);
                 return false;
             }
         }
@@ -1151,7 +1247,7 @@ bool MainWindow::preloadROMs(QStringList file, QStringList gbafile, bool boot)
         {
             if (!emuThread->insertCart(file, false, errorstr))
             {
-                QMessageBox::critical(this, "melonDS", errorstr);
+                QMessageBox::critical(this, "melonDS+", errorstr);
                 return false;
             }
         }
@@ -1165,7 +1261,7 @@ bool MainWindow::preloadROMs(QStringList file, QStringList gbafile, bool boot)
     {
         if (!emuThread->bootFirmware(errorstr))
         {
-            QMessageBox::critical(this, "melonDS", errorstr);
+            QMessageBox::critical(this, "melonDS+", errorstr);
             return false;
         }
     }
@@ -1187,7 +1283,7 @@ QStringList MainWindow::splitArchivePath(const QString& filename, bool useMember
         const QStringList filenameParts = filename.split('|');
         if (filenameParts.size() > 2)
         {
-            QMessageBox::warning(this, "melonDS", "This path contains too many '|'.");
+            QMessageBox::warning(this, "melonDS+", "This path contains too many '|'.");
             return {};
         }
 
@@ -1196,14 +1292,14 @@ QStringList MainWindow::splitArchivePath(const QString& filename, bool useMember
             const QString archive = filenameParts.at(0);
             if (!QFileInfo(archive).exists())
             {
-                QMessageBox::warning(this, "melonDS", "This archive does not exist.");
+                QMessageBox::warning(this, "melonDS+", "This archive does not exist.");
                 return {};
             }
 
             const QString subfile = filenameParts.at(1);
             if (!Archive::ListArchive(archive).contains(subfile))
             {
-                QMessageBox::warning(this, "melonDS", "This archive does not contain the desired file.");
+                QMessageBox::warning(this, "melonDS+", "This archive does not contain the desired file.");
                 return {};
             }
 
@@ -1214,7 +1310,7 @@ QStringList MainWindow::splitArchivePath(const QString& filename, bool useMember
 
     if (!QFileInfo(filename).exists())
     {
-        QMessageBox::warning(this, "melonDS", "This ROM file does not exist.");
+        QMessageBox::warning(this, "melonDS+", "This ROM file does not exist.");
         return {};
     }
 
@@ -1240,9 +1336,9 @@ QString MainWindow::pickFileFromArchive(QString archiveFileName)
     if (archiveROMList.size() <= 1)
     {
         if (!archiveROMList.isEmpty() && archiveROMList.at(0) == "OK")
-            QMessageBox::warning(this, "melonDS", "This archive is empty.");
+            QMessageBox::warning(this, "melonDS+", "This archive is empty.");
         else
-            QMessageBox::critical(this, "melonDS", "This archive could not be read. It may be corrupt or you don't have the permissions.");
+            QMessageBox::critical(this, "melonDS+", "This archive could not be read. It may be corrupt or you don't have the permissions.");
         return QString();
     }
 
@@ -1260,7 +1356,7 @@ QString MainWindow::pickFileFromArchive(QString archiveFileName)
 
     if (archiveROMList.isEmpty())
     {
-        QMessageBox::warning(this, "melonDS", "This archive does not contain any supported ROMs.");
+        QMessageBox::warning(this, "melonDS+", "This archive does not contain any supported ROMs.");
         return QString();
     }
 
@@ -1269,7 +1365,7 @@ QString MainWindow::pickFileFromArchive(QString archiveFileName)
 
     bool ok;
     const QString toLoad = QInputDialog::getItem(
-        this, "melonDS",
+        this, "melonDS+",
         "This archive contains multiple files. Select which ROM you want to load.",
         archiveROMList.toList(), 0, false, &ok
     );
@@ -1368,7 +1464,7 @@ void MainWindow::onOpenFile()
     QString errorstr;
     if (!emuThread->bootROM(file, errorstr))
     {
-        QMessageBox::critical(this, "melonDS", errorstr);
+        QMessageBox::critical(this, "melonDS+", errorstr);
         return;
     }
 
@@ -1481,7 +1577,7 @@ void MainWindow::onClickRecentFile()
     QString errorstr;
     if (!emuThread->bootROM(file, errorstr))
     {
-        QMessageBox::critical(this, "melonDS", errorstr);
+        QMessageBox::critical(this, "melonDS+", errorstr);
         return;
     }
 
@@ -1500,7 +1596,7 @@ void MainWindow::onBootFirmware()
     QString errorstr;
     if (!emuThread->bootFirmware(errorstr))
     {
-        QMessageBox::critical(this, "melonDS", errorstr);
+        QMessageBox::critical(this, "melonDS+", errorstr);
         return;
     }
 }
@@ -1514,7 +1610,7 @@ void MainWindow::onInsertCart()
     QString errorstr;
     if (!emuThread->insertCart(file, false, errorstr))
     {
-        QMessageBox::critical(this, "melonDS", errorstr);
+        QMessageBox::critical(this, "melonDS+", errorstr);
         return;
     }
 
@@ -1536,7 +1632,7 @@ void MainWindow::onInsertGBACart()
     QString errorstr;
     if (!emuThread->insertCart(file, true, errorstr))
     {
-        QMessageBox::critical(this, "melonDS", errorstr);
+        QMessageBox::critical(this, "melonDS+", errorstr);
         return;
     }
 
@@ -1551,7 +1647,7 @@ void MainWindow::onInsertGBAAddon()
     QString errorstr;
     if (!emuThread->insertGBAAddon(type, errorstr))
     {
-        QMessageBox::critical(this, "melonDS", errorstr);
+        QMessageBox::critical(this, "melonDS+", errorstr);
         return;
     }
 
@@ -1661,14 +1757,14 @@ void MainWindow::onImportSavefile()
 
     if (!Platform::FileExists(path.toStdString()))
     {
-        QMessageBox::critical(this, "melonDS", "Could not open the given savefile.");
+        QMessageBox::critical(this, "melonDS+", "Could not open the given savefile.");
         return;
     }
 
     if (emuThread->emuIsActive())
     {
         if (QMessageBox::warning(this,
-                        "melonDS",
+                        "melonDS+",
                         "The emulation will be reset and the current savefile overwritten.",
                         QMessageBox::Ok, QMessageBox::Cancel) != QMessageBox::Ok)
         {
@@ -1678,7 +1774,7 @@ void MainWindow::onImportSavefile()
 
     if (!emuThread->importSavefile(path))
     {
-        QMessageBox::critical(this, "melonDS", "Could not import the given savefile.");
+        QMessageBox::critical(this, "melonDS+", "Could not import the given savefile.");
         return;
     }
 }
@@ -1841,7 +1937,7 @@ bool MainWindow::lanWarning(bool host)
             "If you "+verb+" a LAN game now, all secondary instances will be closed.\n\n"
             "Do you wish to continue?";
 
-    auto res = QMessageBox::warning(this, "melonDS", msg, QMessageBox::Yes|QMessageBox::No, QMessageBox::No);
+    auto res = QMessageBox::warning(this, "melonDS+", msg, QMessageBox::Yes|QMessageBox::No, QMessageBox::No);
     if (res == QMessageBox::No)
         return false;
 
@@ -1895,6 +1991,11 @@ void MainWindow::onOpenInputConfig()
 
 void MainWindow::onInputConfigFinished(int res)
 {
+    for (int i = 0; i < kMaxWindows; i++)
+    {
+        MainWindow* win = emuInstance->windowList[i];
+        if (win && win->hasMenu) win->updateSpeedShortcuts();
+    }
     emuThread->emuUnpause();
 }
 
@@ -2166,6 +2267,73 @@ void MainWindow::onChangeLimitFramerate(bool checked)
 {
     emuInstance->doLimitFPS = checked;
     globalCfg.SetBool("LimitFPS", emuInstance->doLimitFPS);
+    // re-enabling the limit restores the last chosen speed
+    if (checked && emuInstance->speedMultiplier <= 0)
+    {
+        int mul = std::clamp(globalCfg.GetInt("SpeedMultiplier"), 1, kSpeedMax);
+        emuInstance->speedMultiplier = mul;
+    }
+    else if (!checked)
+        emuInstance->speedMultiplier = 0;
+    updateSpeedMenu();
+}
+
+// Speed shortcuts are the plain digit keys (no modifier: Ctrl+N would also press
+// whatever DS button is bound to Ctrl). A key already bound to a DS button or a
+// hotkey gets no shortcut, so it never steals that input.
+void MainWindow::updateSpeedShortcuts()
+{
+    for (int i = 0; i <= kSpeedMax; i++)
+    {
+        int key = Qt::Key_0 + actSpeed[i]->data().toInt();
+        bool used = false;
+        for (int k = 0; k < 12; k++)
+            if (emuInstance->keyMapping[k] == key) used = true;
+        for (int k = 0; k < HK_MAX; k++)
+            if (emuInstance->hkKeyMapping[k] == key) used = true;
+        actSpeed[i]->setShortcut(used ? QKeySequence() : QKeySequence((Qt::Key)key));
+    }
+}
+
+void MainWindow::updateSpeedMenu()
+{
+    int mul = emuInstance->doLimitFPS ? emuInstance->speedMultiplier : 0;
+    for (int i = 0; i <= kSpeedMax; i++)
+        actSpeed[i]->setChecked(actSpeed[i]->data().toInt() == mul);
+}
+
+void MainWindow::onChangeSpeed(QAction* act)
+{
+    int mul = act->data().toInt();
+    emuInstance->speedMultiplier = mul;
+    emuInstance->doLimitFPS = (mul > 0);
+    globalCfg.SetBool("LimitFPS", emuInstance->doLimitFPS);
+    if (mul > 0) globalCfg.SetInt("SpeedMultiplier", mul);
+    Config::Save();
+
+    // keep the menus of this instance's other windows in sync
+    for (int i = 0; i < kMaxWindows; i++)
+    {
+        MainWindow* win = emuInstance->windowList[i];
+        if (!win || !win->hasMenu) continue;
+        win->actLimitFramerate->setChecked(emuInstance->doLimitFPS);
+        win->updateSpeedMenu();
+    }
+}
+
+// Speed up / Speed down hotkeys: x1 -> x2 -> ... -> x5 -> Unlimited
+void MainWindow::onSpeedStep(int dir)
+{
+    int cur = (emuInstance->doLimitFPS && emuInstance->speedMultiplier > 0) ? emuInstance->speedMultiplier : kSpeedMax + 1;
+    int next = std::clamp(cur + dir, 1, kSpeedMax + 1);
+    if (next != cur) actSpeed[next - 1]->trigger();
+}
+
+void MainWindow::onChangeMusicNormal(bool checked)
+{
+    emuInstance->audioMusicNormal = checked;
+    globalCfg.SetBool("Audio.MusicNormalSpeed", checked);
+    Config::Save();
 }
 
 void MainWindow::onChangeAudioSync(bool checked)

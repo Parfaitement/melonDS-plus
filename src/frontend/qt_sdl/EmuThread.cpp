@@ -27,6 +27,7 @@
 #include <algorithm>
 
 #include <SDL2/SDL.h>
+#include <QDateTime>
 
 #include "main.h"
 
@@ -82,6 +83,7 @@ void EmuThread::attachWindow(MainWindow* window)
     if (window->winHasMenu())
     {
         connect(this, SIGNAL(windowLimitFPSChange()), window->actLimitFramerate, SLOT(trigger()));
+        connect(this, SIGNAL(windowSpeedStep(int)), window, SLOT(onSpeedStep(int)));
         connect(this, SIGNAL(swapScreensToggle()), window->actScreenSwap, SLOT(trigger()));
     }
 }
@@ -100,6 +102,7 @@ void EmuThread::detachWindow(MainWindow* window)
     if (window->winHasMenu())
     {
         disconnect(this, SIGNAL(windowLimitFPSChange()), window->actLimitFramerate, SLOT(trigger()));
+        disconnect(this, SIGNAL(windowSpeedStep(int)), window, SLOT(onSpeedStep(int)));
         disconnect(this, SIGNAL(swapScreensToggle()), window->actScreenSwap, SLOT(trigger()));
     }
 }
@@ -136,6 +139,10 @@ void EmuThread::run()
     videoSettingsDirty = true;
 
     u32 nframes = 0;
+    int rtcCheckCount = 0;
+    double lastFrameEnd = 0.0;
+    bool lastSpeedLimited = false;
+    double lastSpeedNominal = 0.0;
     double perfCountsSec = 1.0 / SDL_GetPerformanceFrequency();
     double lastTime = SDL_GetPerformanceCounter() * perfCountsSec;
     double frameLimitError = 0.0;
@@ -159,6 +166,8 @@ void EmuThread::run()
         emuInstance->inputProcess();
 
         if (emuInstance->hotkeyPressed(HK_FrameLimitToggle)) emit windowLimitFPSChange();
+        if (emuInstance->hotkeyPressed(HK_SpeedUp)) emit windowSpeedStep(+1);
+        if (emuInstance->hotkeyPressed(HK_SpeedDown)) emit windowSpeedStep(-1);
 
         if (emuInstance->hotkeyPressed(HK_Pause)) emuTogglePause();
         if (emuInstance->hotkeyPressed(HK_Reset)) emuReset();
@@ -307,6 +316,50 @@ void EmuThread::run()
             else
             {
                 nlines = emuInstance->nds->RunFrame();
+
+                // track the real emulation speed for "Audio at x1"
+                {
+                    double now = SDL_GetPerformanceCounter() * perfCountsSec;
+                    double dt = now - lastFrameEnd;
+                    lastFrameEnd = now;
+
+                    bool fastNow = emuInstance->curFPS > emuInstance->targetFPS * 1.05;
+                    bool limited = emuInstance->doLimitFPS && emuInstance->curFPS < 999.0;
+                    double nominal = emuInstance->curFPS / emuInstance->targetFPS;
+
+                    // on a speed change, don't wait for the average to catch up: going down,
+                    // jump to the new target; going up, start from the current speed (the
+                    // PC may not reach the target)
+                    if (limited != lastSpeedLimited || (limited && std::abs(nominal - lastSpeedNominal) > 1e-6))
+                    {
+                        if (limited) emuInstance->emuSpeedEMA = std::min(emuInstance->emuSpeedEMA, nominal);
+                        lastSpeedLimited = limited;
+                        lastSpeedNominal = nominal;
+                    }
+
+                    if (dt > 0.0 && dt < 0.25)
+                    {
+                        // speed of this frame, same unit as 'nominal'; outliers are clamped
+                        double inst = (nlines / (emuInstance->targetFPS * 263.0)) / dt;
+                        inst = std::clamp(inst, emuInstance->emuSpeedEMA * 0.5, emuInstance->emuSpeedEMA * 2.0);
+                        emuInstance->emuSpeedEMA += (inst - emuInstance->emuSpeedEMA) * std::min(1.0, dt / 0.4);
+                    }
+
+                    double sp = emuInstance->emuSpeedEMA;
+                    if (limited && sp > nominal * 0.97)
+                        sp = nominal;   // the frame limiter holds the speed: use the exact factor
+                    {
+                        // steer towards a partly filled output buffer so audio neither
+                        // underruns nor overflows (only nudges tempo by a few %, never pitch)
+                        double tgt = emuInstance->nds->SPU.GetOutputCapacity() * 0.4;
+                        double fill = emuInstance->nds->SPU.GetOutputSize();
+                        sp *= 1.0 + 0.06 * std::clamp((fill - tgt) / tgt, -1.0, 1.0);
+                    }
+                    emuInstance->soundMixUpdate();
+                    emuInstance->audioTimeScaleUpdate(emuInstance->audioMusicNormal && fastNow,
+                                                      std::max(1.0, sp));
+                }
+
             }
 
             if (emuInstance->ndsSave)
@@ -363,10 +416,26 @@ void EmuThread::run()
             fastforward = enablefastforward;
             slowmo = enableslowmo;
 
+            // speed multiplier: xN of normal speed, 0 or no frame limit = unlimited
+            int speedMul = emuInstance->speedMultiplier;
+            bool unlimited = !emuInstance->doLimitFPS || speedMul <= 0;
+            if (speedMul < 1) speedMul = 1;
             if (slowmo) emuInstance->curFPS = emuInstance->slowmoFPS;
-            else if (fastforward) emuInstance->curFPS = emuInstance->fastForwardFPS;
-            else if (!emuInstance->doLimitFPS && !emuInstance->doAudioSync) emuInstance->curFPS = 1000.0;
-            else emuInstance->curFPS = emuInstance->targetFPS;
+            else if (fastforward) emuInstance->curFPS = std::max(emuInstance->fastForwardFPS, emuInstance->targetFPS * speedMul);
+            else if (unlimited) emuInstance->curFPS = 1000.0;
+            else emuInstance->curFPS = emuInstance->targetFPS * speedMul;
+
+            // keep the DS clock on the PC clock (it drifts when sped up)
+            if (emuInstance->rtcSyncToHost && ++rtcCheckCount >= 60)
+            {
+                rtcCheckCount = 0;
+                int y, mo, d, h, mi, s;
+                emuInstance->nds->RTC.GetDateTime(y, mo, d, h, mi, s);
+                QDateTime dstime(QDate(y, mo, d), QTime(h, mi, s));
+                QDateTime now = QDateTime::currentDateTime();
+                if (!dstime.isValid() || std::abs(dstime.secsTo(now)) >= 2)
+                    emuInstance->setDateTime();
+            }
 
             if (emuInstance->audioDSiVolumeSync && emuInstance->nds->ConsoleType == 1)
             {
@@ -381,7 +450,7 @@ void EmuThread::run()
                 emuInstance->audioVolume = volumeLevel * (256.0 / 31.0);
             }
 
-            if (emuInstance->doAudioSync && !(fastforward || slowmo))
+            if (emuInstance->doAudioSync && !(fastforward || slowmo) && !unlimited && speedMul == 1)
                 emuInstance->audioSync();
 
             double frametimeStep = nlines / (emuInstance->curFPS * 263.0);
@@ -426,7 +495,11 @@ void EmuThread::run()
                     winUpdateFreq = 1;
                     
                 double actualfps = (59.8261 * 263.0) / nlines;
-                snprintf(melontitle, sizeof(melontitle), "[%d/%.0f] melonDS " MELONDS_VERSION, fps, actualfps);
+                char speedtag[16] = "";
+                if (fastforward) snprintf(speedtag, sizeof(speedtag), " >>");
+                else if (unlimited) snprintf(speedtag, sizeof(speedtag), " unlimited");
+                else if (speedMul > 1) snprintf(speedtag, sizeof(speedtag), " \u00d7%d", speedMul);
+                snprintf(melontitle, sizeof(melontitle), "[%d/%.0f]%s melonDS+ " MELONDS_VERSION, fps, actualfps, speedtag);
                 changeWindowTitle(melontitle);
             }
         }
@@ -439,7 +512,7 @@ void EmuThread::run()
 
             emit windowUpdate();
 
-            snprintf(melontitle, sizeof(melontitle), "melonDS " MELONDS_VERSION);
+            snprintf(melontitle, sizeof(melontitle), "melonDS+ " MELONDS_VERSION);
             changeWindowTitle(melontitle);
 
             SDL_Delay(75);

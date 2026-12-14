@@ -467,6 +467,8 @@ void WriteDateTime(int year, int month, int day, int hour, int minute, int secon
     QDateTime time = QDateTime(QDate(year, month, day), QTime(hour, minute, second));
     auto& cfg = inst->getLocalConfig();
 
+    if (inst->rtcSyncToHost) return; // the PC clock is authoritative
+
     cfg.SetInt64("RTC.Offset", hosttime.secsTo(time));
     Config::Save();
 }

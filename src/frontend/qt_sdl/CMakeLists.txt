@@ -66,6 +66,12 @@ option(USE_QT6 "Use Qt 6 instead of Qt 5" ON)
 if (USE_QT6)
     find_package(Qt6 COMPONENTS Core Gui Widgets Network Multimedia OpenGL OpenGLWidgets Svg REQUIRED)
     set(QT_LINK_LIBS Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network Qt6::Multimedia Qt6::OpenGL Qt6::OpenGLWidgets)
+    # static builds: harfbuzz's CMake config always points at the DLL; force the static archive
+    if (BUILD_STATIC AND MINGW AND TARGET harfbuzz::harfbuzz)
+        get_filename_component(_hb_lib "${harfbuzz_DIR}/../../libharfbuzz.a" ABSOLUTE)
+        set_target_properties(harfbuzz::harfbuzz PROPERTIES
+            IMPORTED_LOCATION "${_hb_lib}" IMPORTED_IMPLIB "${_hb_lib}")
+    endif()
 else()
     find_package(Qt5 COMPONENTS Core Gui Widgets Network Multimedia Svg REQUIRED)
     set(QT_LINK_LIBS Qt5::Core Qt5::Gui Qt5::Widgets Qt5::Network Qt5::Multimedia)
@@ -92,6 +98,9 @@ fix_interface_includes(PkgConfig::SDL2 PkgConfig::LibArchive)
 add_compile_definitions(ARCHIVE_SUPPORT_ENABLED)
 
 add_executable(melonDS ${SOURCES_QT_SDL})
+if (WIN32)
+    set_target_properties(melonDS PROPERTIES OUTPUT_NAME "melonDS+")
+endif()
 
 add_subdirectory("../../net"
     ${CMAKE_BINARY_DIR}/net)

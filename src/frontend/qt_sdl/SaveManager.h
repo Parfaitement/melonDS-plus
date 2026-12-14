@@ -31,6 +31,10 @@
 
 #include "types.h"
 
+// load a save file, falling back to <path>.bak when the file is
+// empty or blank. Returns false if neither exists.
+bool SaveLoadWithFallback(const std::string& path, std::unique_ptr<melonDS::u8[]>& data, melonDS::u32& len, std::string& usedpath);
+
 class SaveManager : public QThread
 {
     Q_OBJECT

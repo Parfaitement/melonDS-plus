@@ -20,6 +20,7 @@
 #define EMUINSTANCE_H
 
 #include <SDL2/SDL.h>
+#include <atomic>
 
 #include "Platform.h"
 #include "main.h"
@@ -55,6 +56,8 @@ enum
     HK_GuitarGripRed,
     HK_GuitarGripYellow,
     HK_GuitarGripBlue,
+    HK_SpeedUp,
+    HK_SpeedDown,
     HK_MAX
 };
 
@@ -300,6 +303,8 @@ public:
     bool fastForwardToggled;
     bool slowmoToggled;
     bool doAudioSync;
+    int speedMultiplier;  // 0 = unlimited, N = xN
+    bool rtcSyncToHost;   // keep the DS clock on the PC clock
 private:
 
     std::unique_ptr<melonDS::Savestate> backupState;
@@ -314,6 +319,37 @@ private:
     int audioBufSize;
     float audioSampleFrac;
     bool audioMuted;
+
+    // time-stretch (WSOLA-like splicing) when running faster than real time
+    static constexpr int kAudioOverlap = 192;   // crossfade length, in stereo frames
+    static constexpr int kAudioSearch = 384;    // splice point search range, in frames
+    static constexpr int kAudioFastBufLen = 8192;
+    melonDS::s16 audioTail[kAudioOverlap * 2];  // what would have followed the previous output
+    bool audioTailValid = false;
+    melonDS::s16 audioFastBuf[kAudioFastBufLen * 2];
+    bool audioFastCallback(melonDS::s16* out, int len);
+
+    // "Audio at x1": while sped up, the NitroSDK sound driver and the SPU audio
+    // clock are slowed down so that sound plays exactly as at normal speed
+    bool audioMusicNormal = false;
+    melonDS::u32 sndAlarmAddr = 0;       // ARM7 address of the sound alarm period, 0 = not found
+    melonDS::u32 sndAlarmWritten = 0;    // period we wrote, 0 = untouched
+    int sndScanCooldown = 0;
+    double emuSpeedEMA = 1.0;            // measured emulation speed (1 = normal)
+    std::atomic<double> audioTimeScale {1.0}; // > 1 while audio is played at x1
+    void audioTimeScaleUpdate(bool active, double speed);
+    void audioTimeScaleRestore();
+    void audioTimeScaleSet(double scale);
+
+    // separate music / sound effects volumes, in percent
+    int musicVolume = 100, sfxVolume = 100;
+    melonDS::u32 sndPlayersAddr = 0;
+    int sndPlayersCooldown = 0;
+    bool sndPlayerIsMusic[16] = {};
+    bool sndGainsActive = false;
+    void soundMixUpdate();
+    bool soundLocatePlayers();
+    int soundGainForChannel(int c);
     SDL_cond* audioSyncCond;
     SDL_mutex* audioSyncLock;
 

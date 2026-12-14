@@ -21,6 +21,7 @@
 
 #include "Savestate.h"
 #include "Platform.h"
+#include <functional>
 
 struct blip_t;
 
@@ -255,6 +256,28 @@ public:
     int ReadOutput(s16* data, int samples);
     void SetOutputSampleRate(double rate);
     void SetOutputSkew(double skew);
+    // Separate audio clock: with scale > 1, channels, capture and output advance
+    // 'scale' times slower than emulation (used to play audio at x1 while sped up).
+    void SetTimeScale(double scale) { TimeScale = (scale > 1.0) ? scale : 1.0; }
+    double GetTimeScale() const { return TimeScale; }
+    // Per-channel gain applied in the mixer (256 = unity).
+    void SetChannelGain(int ch, int gain) { ChannelGain[ch & 15] = gain; }
+    // Called when a channel is keyed on; returns the gain to use for that channel.
+    std::function<int(int)> KeyOnGainHook;
+    void SetChanCnt(SPUChannel* chan, u32 val)
+    {
+        bool was = chan->Cnt >> 31;
+        chan->SetCnt(val);
+        if (!was && (chan->Cnt >> 31) && KeyOnGainHook) ChannelGain[chan->Num & 15] = KeyOnGainHook(chan->Num);
+    }
+    int GetOutputCapacity() const { return (int)OutputBufferLimit; }
+    // Maximum number of buffered output samples (never below the stock limit).
+    void SetOutputLimit(int samples)
+    {
+        u32 lim = (samples > (int)OutputBufferBaseLimit) ? (u32)samples : OutputBufferBaseLimit;
+        if (OutputBufferSize && lim > OutputBufferSize - 16) lim = OutputBufferSize - 16;
+        OutputBufferLimit = lim;
+    }
 
     u8 Read8(u32 addr);
     u16 Read16(u32 addr);
@@ -264,9 +287,15 @@ public:
     void Write32(u32 addr, u32 val);
 
 private:
-    u32 OutputBufferSize = 0;
+    u32 OutputBufferSize = 0;       // ring buffer size, in stereo samples
+    u32 OutputBufferBaseLimit = 0;  // stock fill limit
+    u32 OutputBufferLimit = 0;      // current fill limit
     double OutputSampleRate;
     double OutputSkew = 1.0;
+    double TimeScale = 1.0;
+    double TimeScaleFrac = 0.0;
+    int ChannelGain[16] = {256, 256, 256, 256, 256, 256, 256, 256,
+                           256, 256, 256, 256, 256, 256, 256, 256};
     melonDS::NDS& NDS;
 
     blip_t* BlipLeft;

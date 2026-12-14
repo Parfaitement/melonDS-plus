@@ -855,12 +855,27 @@ void SPU::Mix(u32 spucycles)
     s32 left = 0, right = 0;
     s32 leftoutput = 0, rightoutput = 0;
 
+    // when TimeScale > 1, channels and output run on a slower audio clock (see SetTimeScale)
+    const u32 emucycles = spucycles;
+    if (TimeScale != 1.0)
+    {
+        TimeScaleFrac += (double)spucycles / TimeScale;
+        spucycles = (u32)TimeScaleFrac;
+        TimeScaleFrac -= spucycles;
+    }
+
     if (Cnt & (1<<15))
     {
-        s32 ch0 = Channels[0].DoRun(spucycles);
-        s32 ch1 = Channels[1].DoRun(spucycles);
-        s32 ch2 = Channels[2].DoRun(spucycles);
-        s32 ch3 = Channels[3].DoRun(spucycles);
+        auto runChannel = [&](int i) -> s32
+        {
+            s32 v = Channels[i].DoRun(spucycles);
+            if (ChannelGain[i] != 256) v = (s32)(((s64)v * ChannelGain[i]) >> 8);
+            return v;
+        };
+        s32 ch0 = runChannel(0);
+        s32 ch1 = runChannel(1);
+        s32 ch2 = runChannel(2);
+        s32 ch3 = runChannel(3);
 
         // TODO: addition from capture registers
         Channels[0].PanOutput(ch0, left, right);
@@ -873,7 +888,7 @@ void SPU::Mix(u32 spucycles)
         {
             SPUChannel* chan = &Channels[i];
 
-            s32 channel = chan->DoRun(spucycles);
+            s32 channel = runChannel(i);
             chan->PanOutput(channel, left, right);
         }
 
@@ -984,7 +999,7 @@ void SPU::Mix(u32 spucycles)
         output[1] = (s16)std::clamp(rightoutput, -0x8000, 0x7FFF);
     }
 
-    NDS.Mic.Advance(spucycles << 1);
+    NDS.Mic.Advance(emucycles << 1);
 
     if (NDS.ConsoleType == 1)
     {
@@ -1034,7 +1049,9 @@ void SPU::EndFrame()
 
         OutputBufferWritePos &= ((2*OutputBufferSize)-1);
 
-        if (OutputBufferWritePos == OutputBufferReadPos)
+        int used = (int)OutputBufferWritePos - (int)OutputBufferReadPos;
+        if (used < 0) used += 2*OutputBufferSize;
+        if (OutputBufferWritePos == OutputBufferReadPos || used > (int)(2*OutputBufferLimit))
         {
             // advance the read position too, to avoid losing the entire FIFO
             OutputBufferReadPos += 2;
@@ -1047,7 +1064,7 @@ void SPU::EndFrame()
 void SPU::TrimOutput()
 {
     Platform::Mutex_Lock(AudioLock);
-    const int halflimit = (OutputBufferSize / 2);
+    const int halflimit = (OutputBufferLimit / 2);
 
     int readpos = OutputBufferWritePos - (halflimit*2);
     if (readpos < 0) readpos += (OutputBufferSize*2);
@@ -1076,6 +1093,12 @@ void SPU::InitOutput()
     while (newBufferSize < needSamples)
         newBufferSize <<= 1;
     newBufferSize <<= 1;
+
+    // the ring buffer is allocated larger than needed so the fill limit can be
+    // raised at runtime (SetOutputLimit); the stock size stays the default limit
+    OutputBufferBaseLimit = newBufferSize;
+    if (OutputBufferLimit < newBufferSize) OutputBufferLimit = newBufferSize;
+    if (newBufferSize < 16384) newBufferSize = 16384;
 
     if (newBufferSize != OutputBufferSize)
     {
@@ -1117,7 +1140,7 @@ void SPU::Sync(bool wait)
     // * wait=true: wait until enough audio data has been played
     // * wait=false: merely skip some audio data to avoid a FIFO overflow
 
-    const int halflimit = (OutputBufferSize / 2);
+    const int halflimit = (OutputBufferLimit / 2);
 
     if (wait)
     {
@@ -1271,10 +1294,10 @@ void SPU::Write8(u32 addr, u8 val)
 
         switch (addr & 0xF)
         {
-        case 0x0: chan->SetCnt((chan->Cnt & 0xFFFFFF00) | val); return;
-        case 0x1: chan->SetCnt((chan->Cnt & 0xFFFF00FF) | (val << 8)); return;
-        case 0x2: chan->SetCnt((chan->Cnt & 0xFF00FFFF) | (val << 16)); return;
-        case 0x3: chan->SetCnt((chan->Cnt & 0x00FFFFFF) | (val << 24)); return;
+        case 0x0: SetChanCnt(chan, (chan->Cnt & 0xFFFFFF00) | val); return;
+        case 0x1: SetChanCnt(chan, (chan->Cnt & 0xFFFF00FF) | (val << 8)); return;
+        case 0x2: SetChanCnt(chan, (chan->Cnt & 0xFF00FFFF) | (val << 16)); return;
+        case 0x3: SetChanCnt(chan, (chan->Cnt & 0x00FFFFFF) | (val << 24)); return;
         }
     }
     else
@@ -1312,8 +1335,8 @@ void SPU::Write16(u32 addr, u16 val)
 
         switch (addr & 0xF)
         {
-        case 0x0: chan->SetCnt((chan->Cnt & 0xFFFF0000) | val); return;
-        case 0x2: chan->SetCnt((chan->Cnt & 0x0000FFFF) | (val << 16)); return;
+        case 0x0: SetChanCnt(chan, (chan->Cnt & 0xFFFF0000) | val); return;
+        case 0x2: SetChanCnt(chan, (chan->Cnt & 0x0000FFFF) | (val << 16)); return;
         case 0x8:
             chan->SetTimerReload(val);
             if      ((addr & 0xF0) == 0x10) Capture[0].SetTimerReload(val);
@@ -1361,7 +1384,7 @@ void SPU::Write32(u32 addr, u32 val)
 
         switch (addr & 0xF)
         {
-        case 0x0: chan->SetCnt(val); return;
+        case 0x0: SetChanCnt(chan, val); return;
         case 0x4: chan->SetSrcAddr(val); return;
         case 0x8:
             chan->SetLoopPos(val >> 16);

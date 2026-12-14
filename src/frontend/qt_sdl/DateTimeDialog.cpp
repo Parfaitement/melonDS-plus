@@ -46,6 +46,24 @@ DateTimeDialog::DateTimeDialog(QWidget* parent) : QDialog(parent), ui(new Ui::Da
     startTimer(1000);
 
     ui->txtNewCustomTime->setEnabled(ui->chkChangeTime->isChecked());
+
+    // keep the DS clock on the PC clock, even when running sped up
+    chkSyncPC = new QCheckBox("Always follow the PC clock (stays on time when sped up)", this);
+    chkSyncPC->setChecked(emuInstance->rtcSyncToHost);
+    ui->gridLayout_2->addWidget(chkSyncPC, ui->gridLayout_2->rowCount(), 0, 1, -1);
+    connect(chkSyncPC, &QCheckBox::toggled, this, [this](bool on)
+    {
+        if (on)
+        {
+            ui->chkChangeTime->setChecked(false);
+            ui->txtNewCustomTime->setEnabled(false);
+        }
+    });
+    if (emuInstance->rtcSyncToHost)
+    {
+        customTime = now;
+        ui->lblCustomTime->setText(customTime.toString(ui->txtNewCustomTime->displayFormat()));
+    }
 }
 
 DateTimeDialog::~DateTimeDialog()
@@ -73,6 +91,10 @@ void DateTimeDialog::done(int r)
         else if (ui->chkResetTime->isChecked())
             cfg.SetInt64("RTC.Offset", 0);
 
+        bool sync = chkSyncPC->isChecked() && !ui->chkChangeTime->isChecked();
+        emuInstance->rtcSyncToHost = sync;
+        cfg.SetBool("RTC.SyncToHost", sync);
+
         Config::Save();
     }
 
@@ -83,7 +105,7 @@ void DateTimeDialog::done(int r)
 
 void DateTimeDialog::on_chkChangeTime_clicked(bool checked)
 {
-    if (checked) ui->chkResetTime->setChecked(false);
+    if (checked) { ui->chkResetTime->setChecked(false); chkSyncPC->setChecked(false); }
     ui->txtNewCustomTime->setEnabled(checked);
 }
 

@@ -22,6 +22,7 @@
 #include <QDialog>
 #include <QButtonGroup>
 #include <QDateTime>
+#include <QCheckBox>
 
 namespace Ui {class DateTimeDialog; }
 class DateTimeDialog;
@@ -68,6 +69,7 @@ private:
     EmuInstance* emuInstance;
 
     QDateTime customTime;
+    QCheckBox* chkSyncPC;
 };
 
 #endif // DATETIMEDIALOG_H
