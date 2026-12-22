@@ -300,6 +300,7 @@ void EmuInstance::audioTimeScaleUpdate(bool active, double speed)
     if (want == kSndFrameTicks && !sndAlarmWritten)
     {
         audioTimeScaleSet(1.0);
+        if (!sndStreamAlarms.empty()) sndStreamAlarmsUpdate(1.0);
         return;
     }
 
@@ -314,6 +315,7 @@ void EmuInstance::audioTimeScaleUpdate(bool active, double speed)
     if (!sndAlarmAddr)
     {
         sndAlarmWritten = 0;
+        sndStreamAlarms.clear();
         audioTimeScaleSet(1.0);
         if (want == kSndFrameTicks) return;
         if (sndScanCooldown > 0) { sndScanCooldown--; return; }
@@ -346,6 +348,79 @@ void EmuInstance::audioTimeScaleUpdate(bool active, double speed)
     sndAlarmWritten = (want != kSndFrameTicks) ? want : 0;
 
     audioTimeScaleSet((double)want / kSndFrameTicks);
+    sndStreamAlarmsUpdate((double)want / kSndFrameTicks);
+}
+
+// Alarm layout (NitroSDK, 4-byte aligned): handler, arg, tag, fire (u64),
+// prev, next, period (u64), start (u64)
+void EmuInstance::sndStreamAlarmsUpdate(double scale)
+{
+    auto ramOk = [](u32 a) { return (a >= 0x02000000 && a < 0x03000000) || (a >= 0x037F8000 && a < 0x03810000); };
+    auto rd = [this](u32 a) { return nds->ARM7Read32(a); };
+
+    // rewrite an alarm's period; NitroSDK schedules start + n*period, so
+    // 'start' moves to the next fire time to keep the timing continuous
+    auto setPeriod = [&](u32 alarm, u32 period)
+    {
+        nds->ARM7Write32(alarm + 0x24, rd(alarm + 0x0C));
+        nds->ARM7Write32(alarm + 0x28, rd(alarm + 0x10));
+        nds->ARM7Write32(alarm + 0x1C, period);
+    };
+
+    std::vector<u32> found;
+    const u32 mainAlarm = sndAlarmAddr - 0x1C;
+    if (sndAlarmAddr)
+    {
+        // the queue is a linked list: go back to its head, then walk it
+        u32 a = mainAlarm;
+        for (int i = 0; i < 64; i++)
+        {
+            u32 prev = rd(a + 0x14);
+            if (!ramOk(prev) || prev == a) break;
+            a = prev;
+        }
+        for (int i = 0; i < 64 && ramOk(a); i++)
+        {
+            if (a != mainAlarm && rd(a + 0x20) == 0 && rd(a + 0x1C) != 0)
+            {
+                // the driver's alarms pass (id << 8) | alarm number as argument
+                u32 handler = rd(a), arg = rd(a + 4);
+                bool match = sndStreamHandler ? (handler == sndStreamHandler)
+                                              : (arg != 0 && arg < 0x10000 && (arg & 0xFF) < 8 && ramOk(handler));
+                if (match)
+                {
+                    sndStreamHandler = handler;
+                    found.push_back(a);
+                }
+            }
+            u32 next = rd(a + 0x18);
+            if (next == a) break;
+            a = next;
+        }
+    }
+
+    std::vector<SndStreamAlarm> kept;
+    for (u32 a : found)
+    {
+        u32 period = rd(a + 0x1C);
+        SndStreamAlarm entry {a, period, period};
+        for (const SndStreamAlarm& old : sndStreamAlarms)
+        {
+            // still the period we wrote: same stream, keep its original period
+            if (old.addr == a && old.written == period) { entry = old; break; }
+        }
+
+        u32 target = entry.orig;
+        if (scale > 1.01)
+            target = (u32)std::min<double>(lround(entry.orig * scale), 0xFFFFFFFF);
+        if (target != period)
+            setPeriod(a, target);
+        entry.written = target;
+
+        if (target != entry.orig)
+            kept.push_back(entry);
+    }
+    sndStreamAlarms = std::move(kept);
 }
 
 void EmuInstance::audioTimeScaleSet(double scale)
@@ -488,6 +563,8 @@ void EmuInstance::audioTimeScaleRestore()
         nds->ARM7Write32(sndAlarmAddr, kSndFrameTicks);
         sndAlarmWritten = 0;
     }
+    if (nds && !sndStreamAlarms.empty())
+        sndStreamAlarmsUpdate(1.0);
 }
 
 void EmuInstance::audioCallback(void* data, Uint8* stream, int len)

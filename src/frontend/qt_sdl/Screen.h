@@ -70,6 +70,9 @@ public:
     void osdSetEnabled(bool enabled);
     void osdAddMessage(unsigned int color, const char* msg);
 
+    // the "Open ROM" splash is not needed when the game library is shown
+    void setSplashEnabled(bool enabled) { splashEnabled = enabled; }
+
 private slots:
     void onScreenLayoutChanged();
     void onAutoScreenSizingChanged(int sizing);
@@ -120,6 +123,7 @@ protected:
     unsigned int osdID;
     std::deque<OSDItem> osdItems;
 
+    bool splashEnabled = true;
     QPixmap splashLogo;
     OSDItem splashText[3];
     QPoint splashPos[4];

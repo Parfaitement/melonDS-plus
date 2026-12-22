@@ -71,6 +71,12 @@ const char* EmuInstance::hotkeyNames[HK_MAX] =
     "HK_SpeedDown"
 };
 
+const char* EmuInstance::turboNames[2] =
+{
+    "TurboA",
+    "TurboB"
+};
+
 std::shared_ptr<SDL_mutex> EmuInstance::joyMutexGlobal = nullptr;
 
 
@@ -91,6 +97,9 @@ void EmuInstance::inputInit()
     joyHotkeyMask = 0;
     hotkeyMask = 0;
     lastHotkeyMask = 0;
+
+    keyTurboMask = 0;
+    turboPhase = false;
 
     isTouching = false;
     touchX = 0;
@@ -130,6 +139,12 @@ void EmuInstance::inputLoadConfig()
     {
         hkKeyMapping[i] = keycfg.GetInt(hotkeyNames[i]);
         hkJoyMapping[i] = joycfg.GetInt(hotkeyNames[i]);
+    }
+
+    for (int i = 0; i < 2; i++)
+    {
+        turboKeyMapping[i] = keycfg.GetInt(turboNames[i]);
+        turboJoyMapping[i] = joycfg.GetInt(turboNames[i]);
     }
 
     setJoystick(localCfg.GetInt("JoystickID"));
@@ -331,6 +346,10 @@ void EmuInstance::onKeyPress(QKeyEvent* event)
         if (keyKP == keyMapping[i])
             keyInputMask &= ~(1<<i);
 
+    for (int i = 0; i < 2; i++)
+        if (keyKP == turboKeyMapping[i])
+            keyTurboMask |= (1<<i);
+
     for (int i = 0; i < HK_MAX; i++)
         if (keyHK == hkKeyMapping[i])
             keyHotkeyMask |= (1<<i);
@@ -347,6 +366,10 @@ void EmuInstance::onKeyRelease(QKeyEvent* event)
         if (keyKP == keyMapping[i])
             keyInputMask |= (1<<i);
 
+    for (int i = 0; i < 2; i++)
+        if (keyKP == turboKeyMapping[i])
+            keyTurboMask &= ~(1<<i);
+
     for (int i = 0; i < HK_MAX; i++)
         if (keyHK == hkKeyMapping[i])
             keyHotkeyMask &= ~(1<<i);
@@ -356,6 +379,7 @@ void EmuInstance::keyReleaseAll()
 {
     keyInputMask = 0xFFF;
     keyHotkeyMask = 0;
+    keyTurboMask = 0;
 }
 
 bool EmuInstance::joystickButtonDown(int val)
@@ -441,6 +465,19 @@ void EmuInstance::inputProcess()
     }
 
     inputMask = keyInputMask & joyInputMask;
+
+    // turbo buttons alternate pressed / released each frame, the fastest
+    // rate at which a game can still see separate presses
+    u32 turboMask = keyTurboMask;
+    if (joystick)
+    {
+        for (int i = 0; i < 2; i++)
+            if (joystickButtonDown(turboJoyMapping[i]))
+                turboMask |= (1 << i);
+    }
+    turboPhase = !turboPhase;
+    if (turboMask && turboPhase)
+        inputMask &= ~turboMask; // bit 0 = A, bit 1 = B
 
     joyHotkeyMask = 0;
     if (joystick)

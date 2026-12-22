@@ -55,6 +55,12 @@ InputConfigDialog::InputConfigDialog(QWidget* parent) : QDialog(parent), ui(new 
         keypadJoyMap[i] = joycfg.GetInt(btn);
     }
 
+    for (int i = 0; i < 2; i++)
+    {
+        turboKeyMap[i] = keycfg.GetInt(EmuInstance::turboNames[i]);
+        turboJoyMap[i] = joycfg.GetInt(EmuInstance::turboNames[i]);
+    }
+
     int i = 0;
     for (int hotkey : hk_addons)
     {
@@ -129,6 +135,43 @@ void InputConfigDialog::setupKeypadPage()
             ui->stackMapping->setCurrentIndex(1);
         }
     }
+
+    addTurboButtons(ui->gridLayout_2, turboKeyMap, false);
+    addTurboButtons(ui->gridLayout_3, turboJoyMap, true);
+}
+
+// Turbo A / Turbo B, in the free cell next to Select / Start, built like the
+// other keypad buttons
+void InputConfigDialog::addTurboButtons(QGridLayout* grid, int* map, bool joystick)
+{
+    QHBoxLayout* row = new QHBoxLayout();
+    row->setSpacing(3);
+
+    const char* names[2] = {"Turbo A", "Turbo B"};
+    for (int i = 0; i < 2; i++)
+    {
+        QGroupBox* box = new QGroupBox();
+        box->setToolTip(QString("Hold to press %1 repeatedly, as fast as the game allows").arg(i == 0 ? "A" : "B"));
+
+        QVBoxLayout* layout = new QVBoxLayout(box);
+        layout->setSpacing(3);
+        layout->setContentsMargins(3, 3, 3, 3);
+
+        QLabel* label = new QLabel(QString("<b>%1</b>").arg(names[i]));
+        label->setAlignment(Qt::AlignCenter);
+        layout->addWidget(label);
+
+        QPushButton* btn;
+        if (joystick)
+            btn = new JoyMapButton(&map[i], false);
+        else
+            btn = new KeyMapButton(&map[i], false);
+        layout->addWidget(btn);
+
+        row->addWidget(box, 0, Qt::AlignHCenter);
+    }
+
+    grid->addLayout(row, 3, 3);
 }
 
 void InputConfigDialog::populatePage(QWidget* page,
@@ -193,6 +236,12 @@ void InputConfigDialog::on_InputConfigDialog_accepted()
         const char* btn = EmuInstance::buttonNames[dskeyorder[i]];
         keycfg.SetInt(btn, keypadKeyMap[i]);
         joycfg.SetInt(btn, keypadJoyMap[i]);
+    }
+
+    for (int i = 0; i < 2; i++)
+    {
+        keycfg.SetInt(EmuInstance::turboNames[i], turboKeyMap[i]);
+        joycfg.SetInt(EmuInstance::turboNames[i], turboJoyMap[i]);
     }
 
     int i = 0;

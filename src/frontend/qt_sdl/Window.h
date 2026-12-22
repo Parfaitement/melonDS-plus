@@ -100,6 +100,9 @@ public:
     ScreenPanel* panel;
 };*/
 
+class GameLibraryWidget;
+class QStackedWidget;
+
 class MainWindow : public QMainWindow
 {
     Q_OBJECT
@@ -160,6 +163,7 @@ signals:
 private slots:
     void onOpenFile();
     void onClickRecentFile();
+    void bootROMPath(const QString& filename);
     void onClearRecentFiles();
     void onBootFirmware();
     void onInsertCart();
@@ -231,6 +235,7 @@ private slots:
     void onChangeSpeed(QAction* act);
     void onSpeedStep(int dir);
     void onChangeMusicNormal(bool checked);
+    void onChangeDiscordPresence(bool checked);
 
     void onTitleUpdate(QString title);
 
@@ -259,6 +264,11 @@ private:
     void updateCartInserted(bool gba);
 
     void createScreenPanel();
+    void showLibrary(bool show);
+    void updateDiscordGame();
+
+    QStackedWidget* centralStack;
+    GameLibraryWidget* library;
 
     bool lanWarning(bool host);
 
@@ -357,6 +367,9 @@ public:
     static constexpr int kSpeedMax = 5;  // x1..x5, then Unlimited
     QAction* actSpeed[kSpeedMax + 1];
     QAction* actMusicNormal;
+    QAction* actDiscordPresence;
+    QAction* actCheckUpdates;
+    QAction* actAutoUpdates;
     void updateSpeedMenu();
     void updateSpeedShortcuts();
 

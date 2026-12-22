@@ -18,6 +18,9 @@ Une fork non officielle de <a href="https://github.com/melonDS-emu/melonDS">melo
 
 ## Fonctionnalités
 
+### 📚 Bibliothèque de jeux
+L'écran d'accueil liste tes jeux DS avec leurs icônes. Choisis un dossier de ROMs ou glisse des fichiers `.nds` dedans, puis double-clique sur un jeu pour jouer. Les jeux sont regroupés par dossier, et il y a une barre de recherche.
+
 ### 💾 Protection des sauvegardes
 melonDS réécrit le fichier de save directement à sa place. Si l'émulateur est fermé ou plante au mauvais moment, le `.sav` peut se retrouver vide, et le jeu peut ensuite l'écraser avec une save vierge au démarrage suivant. melonDS+ empêche ça :
 
@@ -55,7 +58,17 @@ Chaque voie son est classée selon le lecteur du moteur son qui la pilote : les 
 
 <p align="center"><img src="docs/date-time.png"></p>
 
+### 🔁 Turbo A / Turbo B
+Deux touches en plus dans **Config → Input and hotkeys** : reste appuyé pour enchaîner les appuis sur A ou B, aussi vite que le jeu le permet.
+
+### 💬 Statut Discord
+Affiche le jeu en cours sur ton profil Discord. Activé par défaut, il se coupe avec **Config → Show game on Discord**.
+
+### ⬇️ Mises à jour automatiques
+Au lancement, melonDS+ demande à GitHub s'il y a une version plus récente et propose de l'installer. Rien n'est téléchargé sans ton accord. La vérification se coupe, ou se lance à la main, dans le menu **Help**. Windows uniquement.
+
 ### 🛠️ Autres changements
+- Les raccourcis acceptent une touche Ctrl, Shift ou Alt seule.
 - **Un seul exécutable** : la version Windows est entièrement statique, aucune DLL à trimballer.
 - **Recompilateur JIT activé par défaut** pour de meilleures performances.
 - Correction du surlignage de la barre de menus qui ne correspondait pas à la taille de l'onglet avec le thème Windows 11.

@@ -72,9 +72,15 @@ protected:
 
         if (isHotkey)
         {
+            // a modifier may start a combination (Ctrl+R...): wait for the next
+            // key, or map the modifier alone if it is released first
             if (ismod)
+            {
+                pendingModifier = key | (isRightModKey(event) ? (1<<31) : 0);
                 return;
+            }
         }
+        pendingModifier = -1;
 
         if (!ismod)
             key |= mod;
@@ -83,6 +89,19 @@ protected:
 
         *mapping = key;
         click();
+    }
+
+    void keyReleaseEvent(QKeyEvent* event) override
+    {
+        if (!isChecked() || pendingModifier == -1 || event->isAutoRepeat())
+            return QPushButton::keyReleaseEvent(event);
+
+        if (event->key() == (pendingModifier & ~(1<<31)))
+        {
+            *mapping = pendingModifier;
+            pendingModifier = -1;
+            click();
+        }
     }
 
     void focusOutEvent(QFocusEvent* event) override
@@ -101,6 +120,7 @@ protected:
 private slots:
     void onClick()
     {
+        pendingModifier = -1;
         if (isChecked())
         {
             setText("[press key]");
@@ -152,6 +172,7 @@ private:
 
     int* mapping;
     bool isHotkey;
+    int pendingModifier = -1;
 };
 
 class JoyMapButton : public QPushButton

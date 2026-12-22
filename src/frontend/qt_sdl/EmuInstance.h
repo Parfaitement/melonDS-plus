@@ -21,6 +21,7 @@
 
 #include <SDL2/SDL.h>
 #include <atomic>
+#include <vector>
 
 #include "Platform.h"
 #include "main.h"
@@ -93,6 +94,8 @@ public:
     int getConsoleType() { return consoleType; }
     EmuThread* getEmuThread() { return emuThread; }
     melonDS::NDS* getNDS() { return nds; }
+    // file name of the inserted DS cart, empty if none
+    QString romFileName() const { return cartType == -1 ? QString() : QString::fromStdString(baseROMName); }
 
     MainWindow* getMainWindow() { return mainWindow; }
     int getNumWindows() { return numWindows; }
@@ -145,6 +148,7 @@ public:
 
     static const char* buttonNames[12];
     static const char* hotkeyNames[HK_MAX];
+    static const char* turboNames[2];
 
     void inputInit();
     void inputDeInit();
@@ -335,6 +339,17 @@ private:
     melonDS::u32 sndAlarmAddr = 0;       // ARM7 address of the sound alarm period, 0 = not found
     melonDS::u32 sndAlarmWritten = 0;    // period we wrote, 0 = untouched
     int sndScanCooldown = 0;
+    // streamed music (STRM) is refilled by the game from separate periodic
+    // alarms of the sound driver: they get slowed down the same way
+    struct SndStreamAlarm
+    {
+        melonDS::u32 addr;       // ARM7 address of the OSAlarm
+        melonDS::u32 orig;       // period set by the game
+        melonDS::u32 written;    // period currently in memory
+    };
+    std::vector<SndStreamAlarm> sndStreamAlarms;
+    melonDS::u32 sndStreamHandler = 0;   // handler shared by the driver's alarms, once known
+    void sndStreamAlarmsUpdate(double scale);
     double emuSpeedEMA = 1.0;            // measured emulation speed (1 = normal)
     std::atomic<double> audioTimeScale {1.0}; // > 1 while audio is played at x1
     void audioTimeScaleUpdate(bool active, double speed);
@@ -386,6 +401,12 @@ private:
     int joyMapping[12];
     int hkKeyMapping[HK_MAX];
     int hkJoyMapping[HK_MAX];
+
+    // Turbo A / Turbo B: while held, the button is pressed every other frame
+    int turboKeyMapping[2];
+    int turboJoyMapping[2];
+    melonDS::u32 keyTurboMask;
+    bool turboPhase;
 
     int joystickID;
     SDL_Joystick* joystick;

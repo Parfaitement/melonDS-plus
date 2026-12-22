@@ -55,6 +55,8 @@
 #include "Config.h"
 
 #include "EmuInstance.h"
+#include "DiscordPresence.h"
+#include "Updater.h"
 #include "ArchiveUtil.h"
 #include "CameraManager.h"
 #include "MPInterface.h"
@@ -268,6 +270,9 @@ bool MelonApplication::event(QEvent *event)
 
 int main(int argc, char** argv)
 {
+    // after an update, let the previous melonDS+ close before starting
+    Updater::startup();
+
     sysTimer.start();
     srand(time(nullptr));
 
@@ -399,6 +404,7 @@ int main(int argc, char** argv)
 
     Config::Save();
 
+    DiscordPresence::shutdown();
     SDL_Quit();
     return ret;
 }

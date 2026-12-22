@@ -7,6 +7,9 @@ set(SOURCES_QT_SDL
     main_shaders.h
     Screen.cpp
     Window.cpp
+    GameLibrary.cpp
+    DiscordPresence.cpp
+    Updater.cpp
     EmuInstance.cpp
     EmuInstanceAudio.cpp
     EmuInstanceInput.cpp
@@ -223,7 +226,7 @@ if (WIN32)
     endif()
 
 
-    target_link_libraries(melonDS PRIVATE ws2_32 iphlpapi)
+    target_link_libraries(melonDS PRIVATE ws2_32 iphlpapi winhttp)
     set_target_properties(melonDS PROPERTIES WIN32_EXECUTABLE $<IF:$<CONFIG:Debug>,OFF,ON>)
 
     if (MINGW)

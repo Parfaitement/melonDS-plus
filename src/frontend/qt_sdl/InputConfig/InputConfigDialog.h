@@ -98,6 +98,7 @@ static_assert(hk_general.size() == hk_general_labels.size());
 
 
 namespace Ui { class InputConfigDialog; }
+class QGridLayout;
 class InputConfigDialog;
 
 class InputConfigDialog : public QDialog
@@ -142,12 +143,14 @@ private:
         const std::initializer_list<const char*>& labels,
         int* keymap, int* joymap);
     void setupKeypadPage();
+    void addTurboButtons(QGridLayout* grid, int* map, bool joystick);
 
     Ui::InputConfigDialog* ui;
 
     EmuInstance* emuInstance;
 
     int keypadKeyMap[12], keypadJoyMap[12];
+    int turboKeyMap[2], turboJoyMap[2];
     int addonsKeyMap[hk_addons.size()], addonsJoyMap[hk_addons.size()];
     int hkGeneralKeyMap[hk_general.size()], hkGeneralJoyMap[hk_general.size()];
     int joystickID;

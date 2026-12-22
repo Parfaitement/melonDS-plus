@@ -815,7 +815,7 @@ void ScreenPanelNative::paintEvent(QPaintEvent* event)
 
     osdUpdate();
 
-    if (!emuThread->emuIsActive())
+    if (splashEnabled && !emuThread->emuIsActive())
     {
         // splashscreen
         osdMutex.lock();
@@ -874,8 +874,10 @@ bool ScreenPanelGL::createContext()
 
     // if our parent window is parented to another window, we will
     // share our OpenGL context with that window
-    MainWindow* ourwin = (MainWindow*)parentWidget();
-    MainWindow* parentwin = (MainWindow*)parentWidget()->parentWidget();
+    // the panel may sit inside a container (the game library stack), so use
+    // the window found when the panel was created rather than parentWidget()
+    MainWindow* ourwin = mainWindow;
+    MainWindow* parentwin = (MainWindow*)ourwin->parentWidget();
     //if (parentwin)
     if (ourwin->getWindowID() != 0)
     {
@@ -1168,7 +1170,7 @@ void ScreenPanelGL::drawScreenGL()
 
     osdUpdate();
 
-    if (!emuThread->emuIsActive())
+    if (splashEnabled && !emuThread->emuIsActive())
     {
         // splashscreen
         osdMutex.lock();

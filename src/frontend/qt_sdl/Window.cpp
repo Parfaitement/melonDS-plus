@@ -48,6 +48,7 @@
 #include <QVector>
 #include <QCommandLineParser>
 #include <QDesktopServices>
+#include <QStackedWidget>
 #ifndef _WIN32
 #include <QGuiApplication>
 #include <QSocketNotifier>
@@ -88,6 +89,10 @@
 #include "CameraManager.h"
 #include "Window.h"
 #include "AboutDialog.h"
+#include "GameLibrary.h"
+#include "DiscordPresence.h"
+#include "Updater.h"
+#include "NDSCart.h"
 
 using namespace melonDS;
 
@@ -689,6 +694,12 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
             actAudioSync = menu->addAction("Audio sync");
             actAudioSync->setCheckable(true);
             connect(actAudioSync, &QAction::triggered, this, &MainWindow::onChangeAudioSync);
+
+            menu->addSeparator();
+
+            actDiscordPresence = menu->addAction("Show game on Discord");
+            actDiscordPresence->setCheckable(true);
+            connect(actDiscordPresence, &QAction::triggered, this, &MainWindow::onChangeDiscordPresence);
         }
         {
             QMenu * menu = menubar->addMenu("Add-ons");
@@ -762,6 +773,19 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
         }
         {
             QMenu * menu = menubar->addMenu("Help");
+            actCheckUpdates = menu->addAction("Check for updates...");
+            connect(actCheckUpdates, &QAction::triggered, this, [this] { Updater::check(this, true); });
+
+            actAutoUpdates = menu->addAction("Check for updates at startup");
+            actAutoUpdates->setCheckable(true);
+            connect(actAutoUpdates, &QAction::triggered, this, [this](bool checked)
+            {
+                globalCfg.SetBool("Updates.AutoCheck", checked);
+                Config::Save();
+            });
+
+            menu->addSeparator();
+
             actAbout = menu->addAction("About...");
             connect(actAbout, &QAction::triggered, this, [&]
             {
@@ -800,6 +824,19 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
     show();
 
     panel = nullptr;
+    centralStack = nullptr;
+    library = nullptr;
+    if (windowID == 0)
+    {
+        // the first window shows the game library while nothing is running
+        centralStack = new QStackedWidget(this);
+        library = new GameLibraryWidget(globalCfg, centralStack);
+        centralStack->addWidget(library);
+        setCentralWidget(centralStack);
+
+        connect(library, &GameLibraryWidget::launchRequested, this, &MainWindow::bootROMPath);
+        connect(library, &GameLibraryWidget::openROMRequested, this, &MainWindow::onOpenFile);
+    }
     createScreenPanel();
 
     if (hasMenu)
@@ -876,6 +913,12 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
         actAudioSync->setChecked(emuInstance->doAudioSync);
         updateSpeedMenu();
         actMusicNormal->setChecked(emuInstance->audioMusicNormal);
+        actDiscordPresence->setChecked(globalCfg.GetBool("Discord.Enabled"));
+        if (windowID == 0) DiscordPresence::setEnabled(globalCfg.GetBool("Discord.Enabled"));
+
+        actAutoUpdates->setChecked(globalCfg.GetBool("Updates.AutoCheck"));
+        if (windowID == 0 && emuInstance->getInstanceID() == 0 && globalCfg.GetBool("Updates.AutoCheck"))
+            QTimer::singleShot(3000, this, [this] { Updater::check(this, false); });
 
         if (emuInstance->instanceID > 0)
         {
@@ -960,9 +1003,13 @@ void MainWindow::createScreenPanel()
     hasOGL = globalCfg.GetBool("Screen.UseGL") ||
             (globalCfg.GetInt("3D.Renderer") != renderer3D_Software);
 
+    // created directly inside the stack: reparenting a native GL widget
+    // afterwards would recreate its window and lose the context
+    QWidget* panelParent = centralStack ? static_cast<QWidget*>(centralStack) : this;
+
     if (hasOGL)
     {
-        ScreenPanelGL* panelGL = new ScreenPanelGL(this);
+        ScreenPanelGL* panelGL = new ScreenPanelGL(panelParent);
         panelGL->show();
 
         // make sure no GL context is in use by the emu thread
@@ -991,11 +1038,19 @@ void MainWindow::createScreenPanel()
 
     if (!hasOGL)
     {
-        ScreenPanelNative* panelNative = new ScreenPanelNative(this);
+        ScreenPanelNative* panelNative = new ScreenPanelNative(panelParent);
         panel = panelNative;
         panel->show();
     }
-    setCentralWidget(panel);
+
+    if (centralStack)
+    {
+        panel->setSplashEnabled(false);
+        centralStack->addWidget(panel);
+        showLibrary(!emuThread->emuIsActive());
+    }
+    else
+        setCentralWidget(panel);
 
     if (hasMenu)
         actScreenFiltering->setEnabled(hasOGL);
@@ -1565,8 +1620,11 @@ void MainWindow::updateRecentFilesMenu()
 void MainWindow::onClickRecentFile()
 {
     QAction *act = (QAction *)sender();
-    QString filename = act->data().toString();
+    bootROMPath(act->data().toString());
+}
 
+void MainWindow::bootROMPath(const QString& filename)
+{
     if (!verifySetup())
         return;
 
@@ -2411,8 +2469,61 @@ void MainWindow::onScreenEmphasisToggled()
     emit screenLayoutChange();
 }
 
+void MainWindow::showLibrary(bool show)
+{
+    if (!centralStack) return;
+
+    if (show)
+    {
+        library->refresh();
+        centralStack->setCurrentWidget(library);
+    }
+    else
+    {
+        centralStack->setCurrentWidget(panel);
+        panel->setFocus();
+    }
+}
+
+void MainWindow::updateDiscordGame()
+{
+    if (windowID != 0) return;
+
+    if (!emuThread->emuIsActive())
+    {
+        DiscordPresence::clearGame();
+        return;
+    }
+
+    // the game's own title; the file name only if the cart has no banner
+    QString banner;
+    if (auto* nds = emuInstance->getNDS())
+    {
+        if (auto* cart = nds->NDSCartSlot.GetCart())
+        {
+            if (auto* b = cart->Banner())
+                banner = ndsBannerTitle(QByteArray(reinterpret_cast<const char*>(b), 0x840));
+        }
+    }
+
+    if (banner.isEmpty()) banner = QFileInfo(emuInstance->romFileName()).completeBaseName();
+    if (banner.isEmpty()) banner = "DS menu";
+    DiscordPresence::setGame(banner);
+}
+
+void MainWindow::onChangeDiscordPresence(bool checked)
+{
+    globalCfg.SetBool("Discord.Enabled", checked);
+    Config::Save();
+    DiscordPresence::setEnabled(checked);
+    updateDiscordGame();
+}
+
 void MainWindow::onEmuStart()
 {
+    showLibrary(false);
+    updateDiscordGame();
+
     if (!hasMenu) return;
 
     for (int i = 1; i < 9; i++)
@@ -2438,6 +2549,9 @@ void MainWindow::onEmuStart()
 
 void MainWindow::onEmuStop()
 {
+    showLibrary(true);
+    updateDiscordGame();
+
     if (!hasMenu) return;
 
     for (int i = 0; i < 9; i++)

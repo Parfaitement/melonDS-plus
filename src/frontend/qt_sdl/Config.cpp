@@ -107,6 +107,8 @@ DefaultList<bool> DefaultBools =
     {"Instance*.DS.Battery.LevelOkay", true},
     {"Instance*.RTC.SyncToHost", true},
     {"Audio.MusicNormalSpeed", false},
+    {"Discord.Enabled", true},
+    {"Updates.AutoCheck", true},
     {"Instance*.DSi.Battery.Charging", true},
 #ifdef JIT_ENABLED
     {"JIT.Enable", true},

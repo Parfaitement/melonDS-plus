@@ -18,6 +18,9 @@ An unofficial fork of <a href="https://github.com/melonDS-emu/melonDS">melonDS</
 
 ## Features
 
+### 📚 Game library
+The start screen lists your DS games with their icons. Choose a ROM folder or drop `.nds` files in, then double-click a game to play. Games are grouped by folder, and there is a search box.
+
 ### 💾 Save protection
 Stock melonDS rewrites the save file in place. If the emulator is closed or crashes at the wrong moment, the `.sav` can end up empty, and the game may then overwrite it with a blank save on the next boot. melonDS+ prevents this:
 
@@ -55,7 +58,17 @@ Each sound channel is classified by the sound driver player that drives it: mult
 
 <p align="center"><img src="docs/date-time.png"></p>
 
+### 🔁 Turbo A / Turbo B
+Two extra bindings in **Config → Input and hotkeys**: hold one to press A or B repeatedly, as fast as the game allows.
+
+### 💬 Discord status
+Shows the game you are playing on your Discord profile. On by default, turn it off with **Config → Show game on Discord**.
+
+### ⬇️ Automatic updates
+melonDS+ asks GitHub for a newer release at startup and offers to install it. Nothing is downloaded without your OK. You can turn the check off, or run it yourself, in the **Help** menu. Windows only.
+
 ### 🛠️ Other changes
+- Hotkeys can be a single modifier key (Ctrl, Shift, Alt).
 - **Single executable**: the Windows build is fully static, no DLLs to carry around.
 - **JIT recompiler enabled by default** for better performance.
 - Fixed the menu bar hover highlight not matching the menu item size with the Windows 11 theme.
